@@ -153,8 +153,6 @@ export { initSync };
 export const addOne = (n: number) => add(n, 1);
 ```
 
-If the manual-init API needs different code, provide an optional `slimEntry`.
-
 
 #### External Dependencies
 
