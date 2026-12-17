@@ -37,6 +37,7 @@ pub fn run(
     // happens before wrapper compilation so TypeScript wrappers can typecheck
     // against the raw wasm-bindgen API.
     copy_types(out_dir, &wasm_name, &out_dir_rel)?;
+    generate_base64_types(out_dir, &out_dir_rel)?;
 
     // Per-variant: copy wasm, generate CJS base64
     for variant in available_variants {
@@ -83,6 +84,17 @@ fn copy_types(out_dir: &Path, wasm_name: &str, out_dir_rel: &Path) -> Result<()>
             targets::paths::types().display()
         );
     }
+    Ok(())
+}
+
+fn generate_base64_types(out_dir: &Path, out_dir_rel: &Path) -> Result<()> {
+    let dest = out_dir.join(targets::paths::wasm_base64_types());
+    std::fs::write(&dest, "export declare const wasmBase64: string;\n")?;
+    println!(
+        "  Generated {}/{}",
+        out_dir_rel.display(),
+        targets::paths::wasm_base64_types().display()
+    );
     Ok(())
 }
 

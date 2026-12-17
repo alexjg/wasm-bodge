@@ -313,6 +313,11 @@ pub mod paths {
         PathBuf::from(format!("cjs/{}wasm-base64.cjs", variant.file_prefix()))
     }
 
+    /// Path to base64 wasm TypeScript declarations: wasm-base64.d.ts
+    pub fn wasm_base64_types() -> PathBuf {
+        PathBuf::from("wasm-base64.d.ts")
+    }
+
     /// Path to CJS web bindings bundle: cjs/{prefix}web-bindings.cjs
     ///
     /// Bundled per variant because release and debug are separate Cargo

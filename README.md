@@ -599,6 +599,7 @@ dist/
         nodejs/           # wasm-bindgen --target nodejs (used for .d.ts)
         web/              # wasm-bindgen --target web (shared by all entry points)
     index.d.ts            # TypeScript declarations
+    wasm-base64.d.ts      # TypeScript declarations for ./wasm-base64
     <package-name>.wasm   # Raw wasm file
 ```
 
@@ -631,6 +632,7 @@ The `package.json` exports are configured as:
     },
     "./wasm": "./dist/<package-name>.wasm",
     "./wasm-base64": {
+      "types": "./dist/wasm-base64.d.ts",
       "import": "./dist/esm/wasm-base64.js",
       "require": "./dist/cjs/wasm-base64.cjs"
     },

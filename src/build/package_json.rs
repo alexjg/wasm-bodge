@@ -186,6 +186,7 @@ fn build_exports_map(
     exports.insert(
         "./wasm-base64".to_string(),
         json!({
+            "types": p(&targets::paths::wasm_base64_types()),
             "import": p(&targets::paths::wasm_base64_esm(WasmVariant::Optimized)),
             "require": p(&targets::paths::wasm_base64_cjs(WasmVariant::Optimized))
         }),
@@ -230,6 +231,7 @@ fn build_exports_map(
         exports.insert(
             "./debug/wasm-base64".to_string(),
             json!({
+                "types": p(&targets::paths::wasm_base64_types()),
                 "import": p(&targets::paths::wasm_base64_esm(WasmVariant::Debug)),
                 "require": p(&targets::paths::wasm_base64_cjs(WasmVariant::Debug))
             }),
@@ -394,5 +396,23 @@ fn iife_bundle_path(variant: WasmVariant, wrapper: bool) -> std::path::PathBuf {
         targets::paths::wrapper_iife_bundle(variant)
     } else {
         targets::paths::iife_bundle(variant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_base64_exports_include_types() {
+        let exports = build_exports_map("dist", "my-pkg", true, None);
+        assert_eq!(
+            exports["./wasm-base64"]["types"],
+            json!("./dist/wasm-base64.d.ts")
+        );
+        assert_eq!(
+            exports["./debug/wasm-base64"]["types"],
+            json!("./dist/wasm-base64.d.ts")
+        );
     }
 }
