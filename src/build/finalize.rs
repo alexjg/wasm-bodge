@@ -8,10 +8,11 @@ use super::targets::{self, WasmBindgenTarget, WasmVariant};
 use super::wrapper;
 
 /// Finalize the build by:
-/// 1. Updating package.json with generated exports
-/// 2. Copying .d.ts to out_dir
-/// 3. Copying .wasm (per variant) to out_dir
-/// 4. Generating CJS base64 module (per variant)
+/// 1. Copying .d.ts (root, slim, and wasm-base64) to out_dir
+/// 2. Copying .wasm (per variant) to out_dir
+/// 3. Generating CJS base64 module (per variant)
+/// 4. Building optional TypeScript wrapper
+/// 5. Updating package.json with generated exports
 pub fn run(
     package_json_path: &Path,
     out_dir: &Path,
@@ -34,9 +35,9 @@ pub fn run(
     let out_dir_rel = pathdiff::diff_paths(&out_dir_abs, &package_dir)
         .context("Failed to compute relative path from package.json to out_dir")?;
 
-    // Copy .d.ts from nodejs target to out_dir (shared across variants). This
-    // happens before wrapper compilation so TypeScript wrappers can typecheck
-    // against the raw wasm-bindgen API.
+    // Copy .d.ts from nodejs (root) and web (slim) targets to out_dir, and
+    // emit wasm-base64.d.ts. This happens before wrapper compilation so
+    // TypeScript wrappers can typecheck against the raw wasm-bindgen API.
     copy_types(out_dir, &wasm_name, &out_dir_rel)?;
     generate_base64_types(out_dir, &out_dir_rel)?;
 
@@ -50,7 +51,6 @@ pub fn run(
         Some(wrapper::build(
             package_json_path,
             out_dir,
-            &wasm_name,
             wrapper_config,
             available_variants,
         )?)
@@ -84,6 +84,20 @@ fn copy_types(out_dir: &Path, wasm_name: &str, out_dir_rel: &Path) -> Result<()>
             "  Copied type declarations to {}/{}",
             out_dir_rel.display(),
             targets::paths::types().display()
+        );
+    }
+
+    let slim_dts_src = out_dir
+        .join(targets::paths::wasm_bindgen_dir(WasmBindgenTarget::Web))
+        .join(format!("{}.d.ts", wasm_name));
+    let slim_dts_dest = out_dir.join(targets::paths::slim_types());
+
+    if slim_dts_src.exists() {
+        std::fs::copy(&slim_dts_src, &slim_dts_dest)?;
+        println!(
+            "  Copied slim type declarations to {}/{}",
+            out_dir_rel.display(),
+            targets::paths::slim_types().display()
         );
     }
     Ok(())

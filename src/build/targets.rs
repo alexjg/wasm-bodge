@@ -332,6 +332,14 @@ pub mod paths {
         PathBuf::from("index.d.ts")
     }
 
+    /// Path to raw wasm-bindgen slim TypeScript declarations: slim.d.ts
+    ///
+    /// Includes manual initialization exports (`default`, `initSync`,
+    /// `isInitialized`, etc.) from the `--target web` output.
+    pub fn slim_types() -> PathBuf {
+        PathBuf::from("slim.d.ts")
+    }
+
     /// Path to wrapper TypeScript declarations: wrapper/index.d.ts
     pub fn wrapper_types() -> PathBuf {
         PathBuf::from("wrapper/index.d.ts")
