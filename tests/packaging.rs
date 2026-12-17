@@ -2132,3 +2132,330 @@ if (base64.add(2, 3) !== 5 || debugBase64.add(2, 3) !== 5) {
 
     let _ = std::fs::remove_dir_all(&consumer);
 }
+
+#[test]
+fn test_typescript_declarations_raw_package() {
+    let package_dir = get_test_package().unwrap();
+
+    let consumer = std::env::temp_dir().join("wasm-bodge-test-raw-types");
+    let _ = std::fs::remove_dir_all(&consumer);
+    std::fs::create_dir_all(&consumer).unwrap();
+    std::fs::write(
+        consumer.join("package.json"),
+        r#"{"type":"module","private":true}"#,
+    )
+    .unwrap();
+    install_package(&consumer, &package_dir).unwrap();
+
+    std::fs::write(
+        consumer.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "lib": ["ESNext", "DOM"],
+    "strict": true,
+    "noImplicitAny": true,
+    "noEmit": true
+  },
+  "include": ["check.ts"]
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        consumer.join("check.ts"),
+        r#"import { add, isInitialized } from 'test-wasm-lib';
+import init, {
+  initSync,
+  isInitialized as slimIsInitialized,
+  add as slimAdd,
+  type InitInput,
+  type SyncInitInput,
+} from 'test-wasm-lib/slim';
+import debugInit, {
+  initSync as debugInitSync,
+  isInitialized as debugIsInitialized,
+} from 'test-wasm-lib/debug/slim';
+import { add as b64Add, isInitialized as b64IsInitialized } from 'test-wasm-lib/base64';
+import { add as debugB64Add } from 'test-wasm-lib/debug/base64';
+import { wasmBase64 } from 'test-wasm-lib/wasm-base64';
+import { wasmBase64 as debugWasmBase64 } from 'test-wasm-lib/debug/wasm-base64';
+
+const _n1: number = add(1, 2);
+const _b1: boolean = isInitialized();
+const _n2: number = slimAdd(1, 2);
+const _b2: boolean = slimIsInitialized();
+const _n3: number = b64Add(1, 2);
+const _b3: boolean = b64IsInitialized();
+const _n4: number = debugB64Add(1, 2);
+const _b4: boolean = debugIsInitialized();
+const _s1: string = wasmBase64;
+const _s2: string = debugWasmBase64;
+
+async function _checkInit(input: InitInput, syncInput: SyncInitInput) {
+  await init({ module_or_path: input });
+  initSync({ module: syncInput });
+  await debugInit({ module_or_path: input });
+  debugInitSync({ module: syncInput });
+}
+
+void [_n1, _b1, _n2, _b2, _n3, _b3, _n4, _b4, _s1, _s2, _checkInit];
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new("tsc")
+        .args(["--project", "tsconfig.json"])
+        .current_dir(&consumer)
+        .output()
+        .context("Failed to run tsc")
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "tsc typecheck of raw package declarations failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+
+    let _ = std::fs::remove_dir_all(&consumer);
+}
+
+#[test]
+fn test_typescript_wrapper_slim_declarations_and_base64() {
+    let crate_path = std::env::temp_dir().join("wasm-bodge-test-wrapper-slim-types");
+    let _ = std::fs::remove_dir_all(&crate_path);
+    copy_fixture_crate(&crate_path).unwrap();
+
+    // Re-export star pattern (like @automerge/subduction): no manual
+    // `export { initSync }` or `export { default }`.
+    std::fs::write(
+        crate_path.join("src/index.ts"),
+        r#"export * from '#wasm-bodge/bindings';
+import { add } from '#wasm-bodge/bindings';
+
+export function wrappedAdd(a: number, b: number): number {
+  return add(a, b) + 1;
+}
+"#,
+    )
+    .unwrap();
+
+    let package_json = crate_path.join("package.json");
+    std::fs::write(
+        &package_json,
+        r#"{
+  "name": "test-wasm-lib",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Test fixture for wasm-bodge wrapper slim types",
+  "wasm-bodge": {
+    "wrapper": {
+      "entry": "./src/index.ts"
+    }
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    let out_dir = crate_path.join("dist");
+    let output = run_wasm_bodge_build(
+        &crate_path,
+        &package_json,
+        &out_dir,
+        BuildArguments {
+            debug_profile: Some("wasm-debug"),
+            ..BuildArguments::default()
+        },
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "wasm-bodge wrapper build failed:\nstdout: {stdout}\nstderr: {stderr}",
+    );
+
+    // dist/wrapper/slim.d.ts must re-export from #wasm-bodge/bindings/slim
+    // (including default) rather than #wasm-bodge/bindings.
+    let slim_dts = std::fs::read_to_string(out_dir.join("wrapper/slim.d.ts")).unwrap();
+    assert!(
+        slim_dts.contains("#wasm-bodge/bindings/slim"),
+        "wrapper/slim.d.ts should reference #wasm-bodge/bindings/slim:\n{slim_dts}"
+    );
+    assert!(
+        !slim_dts.contains("'#wasm-bodge/bindings'")
+            && !slim_dts.contains("\"#wasm-bodge/bindings\""),
+        "wrapper/slim.d.ts should not reference non-slim #wasm-bodge/bindings:\n{slim_dts}"
+    );
+
+    // Base64 wrapper entrypoint must have no top-level await.
+    let web_wrapper = std::fs::read_to_string(out_dir.join("wrapper/esm/web.js")).unwrap();
+    assert!(
+        !web_wrapper.contains("await "),
+        "wrapper/esm/web.js must not contain top-level await:\n{web_wrapper}"
+    );
+
+    let consumer = std::env::temp_dir().join("wasm-bodge-test-wrapper-slim-types-consumer");
+    let _ = std::fs::remove_dir_all(&consumer);
+    std::fs::create_dir_all(&consumer).unwrap();
+    std::fs::write(
+        consumer.join("package.json"),
+        r#"{"type":"module","private":true}"#,
+    )
+    .unwrap();
+    install_package(&consumer, &crate_path).unwrap();
+
+    // Strict TypeScript check of root, /slim, /debug/slim, /base64, /wasm-base64
+    std::fs::write(
+        consumer.join("tsconfig.json"),
+        r#"{
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "target": "ES2022",
+    "lib": ["ESNext", "DOM"],
+    "strict": true,
+    "noImplicitAny": true,
+    "noEmit": true
+  },
+  "include": ["check.ts"]
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        consumer.join("check.ts"),
+        r#"import { add, wrappedAdd, isInitialized } from 'test-wasm-lib';
+import init, {
+  initSync,
+  isInitialized as slimIsInitialized,
+  wrappedAdd as slimWrappedAdd,
+  add as slimAdd,
+  type InitInput,
+  type SyncInitInput,
+} from 'test-wasm-lib/slim';
+import debugInit, {
+  initSync as debugInitSync,
+  isInitialized as debugIsInitialized,
+  wrappedAdd as debugWrappedAdd,
+} from 'test-wasm-lib/debug/slim';
+import { wrappedAdd as b64WrappedAdd, isInitialized as b64IsInitialized } from 'test-wasm-lib/base64';
+import { wasmBase64 } from 'test-wasm-lib/wasm-base64';
+import { wasmBase64 as debugWasmBase64 } from 'test-wasm-lib/debug/wasm-base64';
+
+const _n1: number = add(1, 2) + wrappedAdd(1, 2) + slimAdd(1, 2) + slimWrappedAdd(1, 2) + debugWrappedAdd(1, 2) + b64WrappedAdd(1, 2);
+const _b1: boolean = isInitialized() && slimIsInitialized() && debugIsInitialized() && b64IsInitialized();
+const _s1: string = wasmBase64 + debugWasmBase64;
+
+async function _checkInit(input: InitInput, syncInput: SyncInitInput) {
+  await init({ module_or_path: input });
+  initSync({ module: syncInput });
+  await debugInit({ module_or_path: input });
+  debugInitSync({ module: syncInput });
+}
+
+void [_n1, _b1, _s1, _checkInit];
+"#,
+    )
+    .unwrap();
+
+    let tsc_out = Command::new("tsc")
+        .args(["--project", "tsconfig.json"])
+        .current_dir(&consumer)
+        .output()
+        .context("Failed to run tsc")
+        .unwrap();
+    assert!(
+        tsc_out.status.success(),
+        "tsc typecheck of wrapper package failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&tsc_out.stdout),
+        String::from_utf8_lossy(&tsc_out.stderr),
+    );
+
+    // Runtime ESM check: default init + initSync + isInitialized + clear uninit error on /slim
+    std::fs::write(
+        consumer.join("test-slim.mjs"),
+        r#"import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import init, { initSync, isInitialized, wrappedAdd } from 'test-wasm-lib/slim';
+
+if (typeof init !== 'function' || typeof initSync !== 'function' || typeof isInitialized !== 'function') {
+  throw new Error('missing init/initSync/isInitialized exports on wrapper /slim');
+}
+if (isInitialized() !== false) {
+  throw new Error('expected wrapper /slim isInitialized() === false before init');
+}
+
+let caught = null;
+try {
+  wrappedAdd(1, 2);
+} catch (e) {
+  caught = e;
+}
+if (!caught || caught instanceof TypeError || !caught.message.includes('test-wasm-lib')) {
+  throw new Error(`unexpected uninitialized error on wrapper /slim: ${caught}`);
+}
+
+const require = createRequire(import.meta.url);
+const wasmBytes = readFileSync(require.resolve('test-wasm-lib/wasm'));
+await init({ module_or_path: wasmBytes });
+
+if (isInitialized() !== true) {
+  throw new Error('expected wrapper /slim isInitialized() === true after init()');
+}
+if (wrappedAdd(2, 3) !== 6) {
+  throw new Error('wrapper /slim wrappedAdd failed after init()');
+}
+"#,
+    )
+    .unwrap();
+    run_npm_command(&consumer, &["exec", "--", "node", "test-slim.mjs"]).unwrap();
+
+    // Runtime CJS check on wrapper /slim and /base64
+    std::fs::write(
+        consumer.join("test-cjs.cjs"),
+        r#"const fs = require('node:fs');
+const slim = require('test-wasm-lib/slim');
+if (typeof slim.default !== 'function' || typeof slim.initSync !== 'function' || typeof slim.isInitialized !== 'function') {
+  throw new Error('CJS wrapper /slim missing default/initSync/isInitialized');
+}
+if (slim.isInitialized() !== false) {
+  throw new Error('CJS wrapper /slim expected isInitialized() === false');
+}
+const wasmBytes = fs.readFileSync(require.resolve('test-wasm-lib/wasm'));
+slim.initSync({ module: wasmBytes });
+if (slim.isInitialized() !== true || slim.wrappedAdd(2, 3) !== 6) {
+  throw new Error('CJS wrapper /slim failed after initSync');
+}
+
+const b64 = require('test-wasm-lib/base64');
+if (b64.isInitialized() !== true || b64.wrappedAdd(2, 3) !== 6) {
+  throw new Error('CJS wrapper /base64 failed');
+}
+"#,
+    )
+    .unwrap();
+    run_npm_command(&consumer, &["exec", "--", "node", "test-cjs.cjs"]).unwrap();
+
+    // Runtime ESM check on wrapper /base64
+    std::fs::write(
+        consumer.join("test-base64.mjs"),
+        r#"import { wrappedAdd, isInitialized } from 'test-wasm-lib/base64';
+import { isInitialized as slimIsInitialized } from 'test-wasm-lib/slim';
+
+if (isInitialized() !== true || slimIsInitialized() !== true) {
+  throw new Error('ESM wrapper /base64 expected isInitialized() === true');
+}
+if (wrappedAdd(2, 3) !== 6) {
+  throw new Error('ESM wrapper /base64 wrappedAdd failed');
+}
+"#,
+    )
+    .unwrap();
+    run_npm_command(&consumer, &["exec", "--", "node", "test-base64.mjs"]).unwrap();
+
+    let _ = std::fs::remove_dir_all(&consumer);
+    let _ = std::fs::remove_dir_all(&crate_path);
+}

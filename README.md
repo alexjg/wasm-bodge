@@ -144,14 +144,7 @@ import { loudGreeting } from "my-package";
 import { greet } from "my-package/bindings";
 ```
 
-The same wrapper entry is also compiled for `./slim`, with the virtual binding import mapped to the manual-initialization raw bindings. Export `initSync` if your slim wrapper should let callers initialize wasm through your high-level API:
-
-```ts
-import { add, initSync } from "#wasm-bodge/bindings";
-
-export { initSync };
-export const addOne = (n: number) => add(n, 1);
-```
+The same wrapper entry is also compiled for `./slim`, with the virtual binding import mapped to the manual-initialization raw bindings. `wasm-bodge` automatically forwards `default` (async `init`), `initSync`, and `isInitialized` from `#wasm-bodge/bindings/slim` (unless your wrapper already defines them) and rewrites `#wasm-bodge/bindings` to `#wasm-bodge/bindings/slim` in `dist/wrapper/slim.d.ts`.
 
 
 #### External Dependencies
@@ -620,7 +613,8 @@ dist/
     wasm_bindgen/
         nodejs/           # wasm-bindgen --target nodejs (used for .d.ts)
         web/              # wasm-bindgen --target web (shared by all entry points)
-    index.d.ts            # TypeScript declarations
+    index.d.ts            # TypeScript declarations (root & base64)
+    slim.d.ts             # TypeScript declarations (slim, including init/initSync)
     wasm-base64.d.ts      # TypeScript declarations for ./wasm-base64
     <package-name>.wasm   # Raw wasm file
 ```
@@ -653,7 +647,7 @@ The `package.json` exports are configured as:
       "require": "./dist/cjs/web.cjs"
     },
     "./slim": {
-      "types": "./dist/index.d.ts",
+      "types": "./dist/slim.d.ts",
       "import": "./dist/esm/slim.js",
       "require": "./dist/cjs/slim.cjs"
     },

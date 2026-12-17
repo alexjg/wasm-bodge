@@ -5,20 +5,17 @@ use std::process::Command;
 
 use crate::config::WrapperConfig;
 
-use super::targets::{self, Environment, WasmBindgenTarget, WasmVariant};
+use super::targets::{self, Environment, WasmVariant};
 
 const BINDINGS_SPECIFIER: &str = "#wasm-bodge/bindings";
 const SLIM_BINDINGS_SPECIFIER: &str = "#wasm-bodge/bindings/slim";
 const TSCONFIG_JSON: &str = "tsconfig.json";
+const SLIM_FORWARD_EXPORTS: &[&str] = &["default", "initSync", "isInitialized"];
 
 /// Information about wrapper outputs that package.json generation needs.
 #[derive(Debug, Clone)]
 pub struct BuiltWrapper {
     pub expose_bindings: bool,
-    /// Path to the raw web-target declarations, relative to out_dir. These
-    /// include manual-initialization exports like initSync and are therefore
-    /// the right types for slim bindings.
-    pub raw_slim_types: PathBuf,
 }
 
 /// Read optional wrapper configuration from package.json.
@@ -104,7 +101,6 @@ pub fn read_config(package_json_path: &Path) -> Result<Option<WrapperConfig>> {
 pub fn build(
     package_json_path: &Path,
     out_dir: &Path,
-    wasm_name: &str,
     config: &WrapperConfig,
     available_variants: &[WasmVariant],
 ) -> Result<BuiltWrapper> {
@@ -120,6 +116,7 @@ pub fn build(
 
     let tsconfig = resolve_tsconfig(&package_dir, &entry, config.tsconfig.as_deref())?;
 
+    let mut slim_forwards: Vec<&'static str> = Vec::new();
     for variant in available_variants {
         build_root_wrapper_variant(
             out_dir,
@@ -129,7 +126,7 @@ pub fn build(
             tsconfig.as_deref(),
             &config.externals,
         )?;
-        build_slim_wrapper_variant(
+        slim_forwards = build_slim_wrapper_variant(
             out_dir,
             &entry,
             *variant,
@@ -139,8 +136,7 @@ pub fn build(
         )?;
     }
 
-    let raw_slim_types =
-        targets::paths::wasm_bindgen_dir(WasmBindgenTarget::Web).join(format!("{wasm_name}.d.ts"));
+    let raw_slim_types = targets::paths::slim_types();
 
     emit_declarations(
         &package_dir,
@@ -148,12 +144,12 @@ pub fn build(
         &entry,
         &raw_slim_types,
         tsconfig.as_deref(),
+        &slim_forwards,
     )?;
     write_dev_helper(&package_dir, out_dir, &raw_slim_types)?;
 
     Ok(BuiltWrapper {
         expose_bindings: config.expose_bindings,
-        raw_slim_types,
     })
 }
 
@@ -270,17 +266,17 @@ fn build_slim_wrapper_variant(
     source_map: bool,
     tsconfig: Option<&Path>,
     externals: &[String],
-) -> Result<()> {
+) -> Result<Vec<&'static str>> {
     println!("  Building slim wrapper entrypoints ({variant})...");
 
-    let output = out_dir.join(targets::paths::wrapper_esm_entrypoint(
+    let esm_output = out_dir.join(targets::paths::wrapper_esm_entrypoint(
         Environment::Slim,
         variant,
     ));
     let raw_esm_slim = raw_esm_specifier(Environment::Slim, variant);
-    bundle_wrapper_entry(
+    let existing_exports = bundle_wrapper_entry(
         entry,
-        &output,
+        &esm_output,
         "esm",
         None,
         source_map,
@@ -290,14 +286,24 @@ fn build_slim_wrapper_variant(
         externals,
     )?;
 
-    let output = out_dir.join(targets::paths::wrapper_cjs_entrypoint(
+    let forwards: Vec<&'static str> = SLIM_FORWARD_EXPORTS
+        .iter()
+        .copied()
+        .filter(|name| !existing_exports.iter().any(|existing| existing == name))
+        .collect();
+
+    if !forwards.is_empty() {
+        append_esm_slim_forwards(&esm_output, &raw_esm_slim, &forwards)?;
+    }
+
+    let cjs_output = out_dir.join(targets::paths::wrapper_cjs_entrypoint(
         Environment::Slim,
         variant,
     ));
     let raw_cjs_slim = raw_cjs_specifier(Environment::Slim, variant);
     bundle_wrapper_entry(
         entry,
-        &output,
+        &cjs_output,
         "cjs",
         None,
         source_map,
@@ -307,7 +313,11 @@ fn build_slim_wrapper_variant(
         externals,
     )?;
 
-    Ok(())
+    if !forwards.is_empty() {
+        append_cjs_slim_forwards(&cjs_output, &raw_cjs_slim, &forwards)?;
+    }
+
+    Ok(forwards)
 }
 
 fn raw_esm_specifier(env: Environment, variant: WasmVariant) -> String {
@@ -335,18 +345,28 @@ fn bundle_wrapper_entry(
     bindings_specifier: &str,
     slim_bindings_specifier: &str,
     externals: &[String],
-) -> Result<()> {
+) -> Result<Vec<String>> {
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent)?;
     }
 
     let esbuild = find_esbuild()?;
+    let file_name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "wrapper".to_string());
+    let metafile_path = output
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!(".{file_name}.meta.json"));
+
     let mut args = vec![
         entry.display().to_string(),
         "--bundle".to_string(),
         format!("--format={format}"),
         "--target=es2022".to_string(),
         format!("--outfile={}", output.display()),
+        format!("--metafile={}", metafile_path.display()),
         format!("--external:{BINDINGS_SPECIFIER}"),
         format!("--external:{SLIM_BINDINGS_SPECIFIER}"),
         // Suppress warning about import.meta in non-ESM formats - wrapper code
@@ -376,12 +396,98 @@ fn bundle_wrapper_entry(
         .status()
         .with_context(|| format!("Failed to run esbuild for wrapper {}", output.display()))?;
 
+    let exports_result = status
+        .success()
+        .then(|| read_metafile_exports(&metafile_path));
+    let _ = std::fs::remove_file(&metafile_path);
+
     if !status.success() {
         anyhow::bail!("esbuild wrapper bundle failed for {}", output.display());
     }
 
+    let exports = exports_result.transpose()?.unwrap_or_default();
     rewrite_virtual_imports(output, bindings_specifier, slim_bindings_specifier)?;
+    Ok(exports)
+}
+
+fn read_metafile_exports(metafile_path: &Path) -> Result<Vec<String>> {
+    let content = std::fs::read_to_string(metafile_path).with_context(|| {
+        format!(
+            "Failed to read esbuild metafile {}",
+            metafile_path.display()
+        )
+    })?;
+    let parsed: Value = serde_json::from_str(&content).with_context(|| {
+        format!(
+            "Failed to parse esbuild metafile {}",
+            metafile_path.display()
+        )
+    })?;
+
+    let mut exports = Vec::new();
+    if let Some(outputs) = parsed.get("outputs").and_then(Value::as_object) {
+        for output in outputs.values() {
+            if let Some(list) = output.get("exports").and_then(Value::as_array) {
+                for item in list {
+                    if let Some(name) = item.as_str() {
+                        exports.push(name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(exports)
+}
+
+fn append_esm_slim_forwards(output: &Path, raw_esm_slim: &str, forwards: &[&str]) -> Result<()> {
+    let content = std::fs::read_to_string(output)
+        .with_context(|| format!("Failed to read slim wrapper {}", output.display()))?;
+    let export_stmt = format!(
+        "export {{ {} }} from \"{}\";\n",
+        forwards.join(", "),
+        raw_esm_slim
+    );
+    let updated = insert_before_sourcemap_comment(&content, &export_stmt);
+    std::fs::write(output, updated)
+        .with_context(|| format!("Failed to write slim wrapper {}", output.display()))?;
     Ok(())
+}
+
+fn append_cjs_slim_forwards(output: &Path, raw_cjs_slim: &str, forwards: &[&str]) -> Result<()> {
+    let content = std::fs::read_to_string(output)
+        .with_context(|| format!("Failed to read CJS slim wrapper {}", output.display()))?;
+    let mut snippet = String::new();
+    for name in forwards {
+        snippet.push_str(&format!(
+            "if (!Object.prototype.hasOwnProperty.call(module.exports, \"{name}\")) {{\n\
+             \x20 Object.defineProperty(module.exports, \"{name}\", {{\n\
+             \x20   enumerable: true,\n\
+             \x20   get: () => require(\"{raw_cjs_slim}\").{name}\n\
+             \x20 }});\n\
+             }}\n"
+        ));
+    }
+    let updated = insert_before_sourcemap_comment(&content, &snippet);
+    std::fs::write(output, updated)
+        .with_context(|| format!("Failed to write CJS slim wrapper {}", output.display()))?;
+    Ok(())
+}
+
+fn insert_before_sourcemap_comment(content: &str, snippet: &str) -> String {
+    let trimmed = content.trim_end_matches('\n');
+    if let Some((prefix, last_line)) = trimmed.rsplit_once('\n') {
+        if last_line.starts_with("//# sourceMappingURL=") {
+            return format!("{prefix}\n{snippet}{last_line}\n");
+        }
+    } else if trimmed.starts_with("//# sourceMappingURL=") {
+        return format!("{snippet}{trimmed}\n");
+    }
+
+    if content.ends_with('\n') {
+        format!("{content}{snippet}")
+    } else {
+        format!("{content}\n{snippet}")
+    }
 }
 
 fn bundle_iife(
@@ -582,6 +688,7 @@ fn emit_declarations(
     entry: &Path,
     raw_slim_types_rel: &Path,
     user_tsconfig: Option<&Path>,
+    slim_forwards: &[&str],
 ) -> Result<()> {
     println!("  Emitting wrapper type declarations...");
 
@@ -635,16 +742,40 @@ fn emit_declarations(
         entry,
         &out_dir.join(targets::paths::wrapper_types()),
     )?;
-    copy_declaration(
-        &types_tmp,
-        root_dir,
-        entry,
-        &out_dir.join(targets::paths::wrapper_slim_types()),
-    )?;
+    let slim_dts_dest = out_dir.join(targets::paths::wrapper_slim_types());
+    copy_declaration(&types_tmp, root_dir, entry, &slim_dts_dest)?;
+    post_process_slim_declaration(&slim_dts_dest, slim_forwards)?;
 
     let _ = std::fs::remove_dir_all(&types_tmp);
     let _ = std::fs::remove_file(&config_path);
     Ok(())
+}
+
+/// Update `dist/wrapper/slim.d.ts` so `#wasm-bodge/bindings` resolves to
+/// `#wasm-bodge/bindings/slim` (which includes `default`, `initSync`, and
+/// `isInitialized`), and append any auto-forwarded slim initializer exports.
+fn post_process_slim_declaration(slim_dts: &Path, slim_forwards: &[&str]) -> Result<()> {
+    let content = std::fs::read_to_string(slim_dts)
+        .with_context(|| format!("Failed to read slim declarations {}", slim_dts.display()))?;
+    let updated = rewrite_slim_declaration_content(&content, slim_forwards);
+    std::fs::write(slim_dts, updated)
+        .with_context(|| format!("Failed to write slim declarations {}", slim_dts.display()))?;
+    Ok(())
+}
+
+fn rewrite_slim_declaration_content(content: &str, slim_forwards: &[&str]) -> String {
+    let mut updated =
+        replace_module_specifier(content, BINDINGS_SPECIFIER, SLIM_BINDINGS_SPECIFIER);
+    if !slim_forwards.is_empty() {
+        if !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(&format!(
+            "export {{ {} }} from '{SLIM_BINDINGS_SPECIFIER}';\n",
+            slim_forwards.join(", ")
+        ));
+    }
+    updated
 }
 
 fn declaration_compiler_options(
@@ -1004,5 +1135,35 @@ mod tests {
         let config = read_config(&path).unwrap().unwrap();
         assert!(config.externals.is_empty());
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn rewrites_slim_declaration_specifier_and_appends_forwards() {
+        let input = "\
+export * from '#wasm-bodge/bindings';
+export { initSync } from '#wasm-bodge/bindings/slim';
+export declare function extra(): number;
+";
+        let output = rewrite_slim_declaration_content(input, &["default", "isInitialized"]);
+        assert!(output.contains("export * from '#wasm-bodge/bindings/slim';"));
+        assert!(output.contains("export { initSync } from '#wasm-bodge/bindings/slim';"));
+        assert!(!output.contains("#wasm-bodge/bindings/slim/slim"));
+        assert!(
+            output
+                .ends_with("export { default, isInitialized } from '#wasm-bodge/bindings/slim';\n")
+        );
+    }
+
+    #[test]
+    fn inserts_snippet_before_sourcemap_comment() {
+        let input = "export const a = 1;\n//# sourceMappingURL=slim.js.map\n";
+        let out = insert_before_sourcemap_comment(
+            input,
+            "export { default } from \"../../esm/slim.js\";\n",
+        );
+        assert_eq!(
+            out,
+            "export const a = 1;\nexport { default } from \"../../esm/slim.js\";\n//# sourceMappingURL=slim.js.map\n"
+        );
     }
 }
