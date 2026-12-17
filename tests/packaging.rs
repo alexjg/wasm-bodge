@@ -883,6 +883,11 @@ fn test_vite_build_fullfat() {
 }
 
 #[test]
+fn test_vite_build_base64() {
+    run_test("vite_build_base64").unwrap();
+}
+
+#[test]
 fn test_vite_build_slim() {
     run_test("vite_build_slim").unwrap();
 }
@@ -1957,4 +1962,61 @@ fn test_debug_profile_release_migration() {
     );
 
     let _ = std::fs::remove_dir_all(&crate_path);
+}
+
+#[test]
+fn test_base64_entrypoint_sync_and_no_top_level_await() {
+    let package_dir = get_test_package().unwrap();
+
+    // Base64 entrypoints must not contain top-level await so they work in
+    // SharedWorker / ServiceWorker module graphs.
+    for rel in ["dist/esm/web.js", "dist/esm/debug-web.js"] {
+        let src = std::fs::read_to_string(package_dir.join(rel)).unwrap();
+        assert!(
+            !src.contains("await "),
+            "{rel} must not contain top-level await:\n{src}"
+        );
+    }
+
+    let consumer = std::env::temp_dir().join("wasm-bodge-test-base64-export");
+    let _ = std::fs::remove_dir_all(&consumer);
+    std::fs::create_dir_all(&consumer).unwrap();
+    std::fs::write(
+        consumer.join("package.json"),
+        r#"{"type":"module","private":true}"#,
+    )
+    .unwrap();
+    install_package(&consumer, &package_dir).unwrap();
+
+    std::fs::write(
+        consumer.join("test-esm.mjs"),
+        r#"import { add, greet } from 'test-wasm-lib/base64';
+import { add as slimAdd } from 'test-wasm-lib/slim';
+import { add as debugAdd } from 'test-wasm-lib/debug/base64';
+
+if (add(2, 3) !== 5 || slimAdd(2, 3) !== 5 || debugAdd(2, 3) !== 5) {
+  throw new Error('base64 add failed');
+}
+if (greet('World') !== 'Hello, World!') {
+  throw new Error('base64 greet failed');
+}
+"#,
+    )
+    .unwrap();
+    run_npm_command(&consumer, &["exec", "--", "node", "test-esm.mjs"]).unwrap();
+
+    std::fs::write(
+        consumer.join("test-cjs.cjs"),
+        r#"const base64 = require('test-wasm-lib/base64');
+const debugBase64 = require('test-wasm-lib/debug/base64');
+
+if (base64.add(2, 3) !== 5 || debugBase64.add(2, 3) !== 5) {
+  throw new Error('CJS base64 add failed');
+}
+"#,
+    )
+    .unwrap();
+    run_npm_command(&consumer, &["exec", "--", "node", "test-cjs.cjs"]).unwrap();
+
+    let _ = std::fs::remove_dir_all(&consumer);
 }

@@ -34,7 +34,8 @@ The package produced by `wasm-bodge` provides the following subpath exports whic
 | Export | Description |
 |--------|-------------|
 | `.` | Auto-detected environment entry point |
-| `./slim` | Manual initialization (for library authors) |
+| `./base64` | Synchronous base64-embedded auto-init (no top-level `await`, safe in `SharedWorker` / `ServiceWorker`) |
+| `./slim` | Manual initialization (for library authors and async worker startup) |
 | `./wasm` | Raw `.wasm` file |
 | `./wasm-base64` | Base64-encoded wasm |
 | `./iife` | IIFE bundle for `<script>` tags |
@@ -467,9 +468,8 @@ await init({
 export * from '../wasm_bindgen/web/<lib name>.js';
 ```
 
-Vite 8 or newer is required for zero-configuration development loading. Vite 8 remaps
-relative asset URLs back to their package location when optimizing dependencies. Projects
-that must use Vite 7 or older can keep the package out of dependency optimization:
+If you're using Vite 8 or later there is no real configuration required. For
+Vite 7 or earlier you need to exclude the package from dependency optimization:
 
 ```javascript
 import { defineConfig } from 'vite';
@@ -480,15 +480,32 @@ export default defineConfig({
 });
 ```
 
-Replace `my-wasm-lib` with the generated package's npm name. No `vite-plugin-wasm`
-plugin is needed.
+Replace `my-wasm-lib` with the generated package's npm name. If another dependency wraps
+`my-wasm-lib` (for example, importing `my-wasm-lib/slim` internally while re-exporting or
+importing `my-wasm-lib`), also list that wrapper package in `optimizeDeps.exclude` and
+clear `node_modules/.vite` so Vite 7 does not pre-bundle a second copy of the slim glue.
+Alternatively, import from `my-wasm-lib/base64` if inlining base64 Wasm is acceptable.
+In this case no `vite-plugin-wasm` plugin is needed.
 
-The entrypoint uses top-level await. Vite builds must use a target that preserves it
-(the integration test uses `build.target: 'esnext'`). Webpack versions before 5.83 must
+The bundler entrypoint uses top-level await. Vite builds must use a target that preserves
+it (the integration test uses `build.target: 'esnext'`). Webpack versions before 5.83 must
 enable `experiments.topLevelAwait`; later Webpack 5 versions enable it by default.
 Rollup must be configured to resolve npm packages and emit assets referenced through
 `new URL(..., import.meta.url)`, for example with `@rollup/plugin-node-resolve` and
 `@web/rollup-plugin-import-meta-assets`.
+
+**`SharedWorker` and `ServiceWorker` note:** In Chromium, a top-level `await` anywhere in
+a module `SharedWorker` or `ServiceWorker` static import graph causes initial `connect`,
+`install`, or `activate` events to fire before listeners are registered. This means that
+if you try and use the bundler entrypoint in a worker you will never receive the initial
+`connect` event. To avoid this you have two options:
+
+1. Import from `my-wasm-lib/base64` (no top-level `await`; initializes synchronously via
+   base64-embedded Wasm — worker threads do not have Chromium's 8 MB main-thread limit on
+   synchronous Wasm compilation, at the cost of inlining base64 Wasm in the worker bundle),
+   or
+2. Import from `my-wasm-lib/slim`, register `self.addEventListener('connect', ...)`
+   synchronously, and call `await init({ module_or_path: wasmUrl })` asynchronously.
 
 Under Content Security Policy, the emitted asset URL must be allowed by `connect-src`
 and WebAssembly compilation must be allowed by `script-src` (normally with
@@ -622,6 +639,11 @@ The `package.json` exports are configured as:
         "import": "./dist/esm/bundler.js",
         "require": "./dist/cjs/web.cjs"
       },
+      "import": "./dist/esm/web.js",
+      "require": "./dist/cjs/web.cjs"
+    },
+    "./base64": {
+      "types": "./dist/index.d.ts",
       "import": "./dist/esm/web.js",
       "require": "./dist/cjs/web.cjs"
     },
