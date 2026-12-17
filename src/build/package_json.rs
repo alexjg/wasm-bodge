@@ -160,12 +160,16 @@ fn build_exports_map(
 
     let mut exports = serde_json::Map::new();
 
-    // Root "." + ./slim + ./wasm + ./wasm-base64 + ./iife use optimized variant.
-    // In wrapper mode only the ergonomic JS entrypoints move; raw wasm assets
-    // keep their historical locations.
+    // Root "." + ./base64 + ./slim + ./wasm + ./wasm-base64 + ./iife use
+    // optimized variant. In wrapper mode only the ergonomic JS entrypoints
+    // move; raw wasm assets keep their historical locations.
     exports.insert(
         ".".to_string(),
         build_conditional_export(dist, WasmVariant::Optimized, has_wrapper),
+    );
+    exports.insert(
+        "./base64".to_string(),
+        build_base64_export(dist, WasmVariant::Optimized, has_wrapper),
     );
     exports.insert(
         "./slim".to_string(),
@@ -202,20 +206,28 @@ fn build_exports_map(
             build_conditional_export(dist, WasmVariant::Optimized, false),
         );
         exports.insert(
+            "./bindings/base64".to_string(),
+            build_base64_export(dist, WasmVariant::Optimized, false),
+        );
+        exports.insert(
             "./bindings/slim".to_string(),
             build_slim_export(dist, WasmVariant::Optimized, false, raw_slim_types),
         );
     }
 
-    // Debug variant exports mirror the optimized side: ./, ./slim, ./wasm,
-    // ./wasm-base64, ./iife. ./debug/slim exists because the debug wasm has
-    // different imports than the optimized wasm (e.g. __wbindgen_throw is
+    // Debug variant exports mirror the optimized side: ./, ./base64, ./slim,
+    // ./wasm, ./wasm-base64, ./iife. ./debug/slim exists because the debug wasm
+    // has different imports than the optimized wasm (e.g. __wbindgen_throw is
     // optimized away in release), so the JS bindings paired with each variant
     // are not interchangeable.
     if has_debug {
         exports.insert(
             "./debug".to_string(),
             build_conditional_export(dist, WasmVariant::Debug, has_wrapper),
+        );
+        exports.insert(
+            "./debug/base64".to_string(),
+            build_base64_export(dist, WasmVariant::Debug, has_wrapper),
         );
         exports.insert(
             "./debug/slim".to_string(),
@@ -245,6 +257,10 @@ fn build_exports_map(
             exports.insert(
                 "./bindings/debug".to_string(),
                 build_conditional_export(dist, WasmVariant::Debug, false),
+            );
+            exports.insert(
+                "./bindings/debug/base64".to_string(),
+                build_base64_export(dist, WasmVariant::Debug, false),
             );
             exports.insert(
                 "./bindings/debug/slim".to_string(),
@@ -290,6 +306,15 @@ fn build_conditional_export(dist: &str, variant: WasmVariant, wrapper: bool) -> 
     }
 
     Value::Object(root_export)
+}
+
+fn build_base64_export(dist: &str, variant: WasmVariant, wrapper: bool) -> Value {
+    let p = |path: &Path| format!("./{}/{}", dist, path.display());
+    json!({
+        "types": p(&types_path(wrapper)),
+        "import": p(&esm_entrypoint_path(Environment::Web, variant, wrapper)),
+        "require": p(&cjs_entrypoint_path(Environment::Web, variant, wrapper))
+    })
 }
 
 fn build_slim_export(
@@ -404,7 +429,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wasm_base64_exports_include_types() {
+    fn raw_exports_include_base64_and_wasm_base64_types() {
         let exports = build_exports_map("dist", "my-pkg", true, None);
         assert_eq!(
             exports["./wasm-base64"]["types"],
@@ -413,6 +438,56 @@ mod tests {
         assert_eq!(
             exports["./debug/wasm-base64"]["types"],
             json!("./dist/wasm-base64.d.ts")
+        );
+        assert_eq!(
+            exports["./base64"],
+            json!({
+                "types": "./dist/index.d.ts",
+                "import": "./dist/esm/web.js",
+                "require": "./dist/cjs/web.cjs"
+            })
+        );
+        assert_eq!(
+            exports["./debug/base64"],
+            json!({
+                "types": "./dist/index.d.ts",
+                "import": "./dist/esm/debug-web.js",
+                "require": "./dist/cjs/debug-web.cjs"
+            })
+        );
+    }
+
+    #[test]
+    fn wrapper_exports_include_base64_and_bindings_base64() {
+        let wrapper = BuiltWrapper {
+            has_slim: true,
+            expose_bindings: true,
+            raw_slim_types: std::path::PathBuf::from("wasm_bindgen/web/my_pkg.d.ts"),
+        };
+        let exports = build_exports_map("dist", "my-pkg", true, Some(&wrapper));
+        assert_eq!(
+            exports["./base64"],
+            json!({
+                "types": "./dist/wrapper/index.d.ts",
+                "import": "./dist/wrapper/esm/web.js",
+                "require": "./dist/wrapper/cjs/web.cjs"
+            })
+        );
+        assert_eq!(
+            exports["./bindings/base64"],
+            json!({
+                "types": "./dist/index.d.ts",
+                "import": "./dist/esm/web.js",
+                "require": "./dist/cjs/web.cjs"
+            })
+        );
+        assert_eq!(
+            exports["./debug/base64"]["import"],
+            json!("./dist/wrapper/esm/debug-web.js")
+        );
+        assert_eq!(
+            exports["./bindings/debug/base64"]["import"],
+            json!("./dist/esm/debug-web.js")
         );
     }
 }
