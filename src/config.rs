@@ -30,11 +30,8 @@ pub struct BuildConfig {
 /// `wasm-bodge.wrapper`.
 #[derive(Debug, Clone)]
 pub struct WrapperConfig {
-    /// TypeScript entrypoint for the high-level root export.
+    /// TypeScript entrypoint for the high-level wrapper exports.
     pub entry: PathBuf,
-    /// Optional TypeScript entrypoint for the high-level `./slim` export.
-    /// If omitted, `entry` is compiled again against the slim raw bindings.
-    pub slim_entry: Option<PathBuf>,
     /// Optional tsconfig to use when bundling and typechecking wrapper sources.
     /// If omitted, wasm-bodge uses the nearest existing tsconfig.json when one
     /// can be found.

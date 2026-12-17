@@ -14,7 +14,6 @@ const TSCONFIG_JSON: &str = "tsconfig.json";
 /// Information about wrapper outputs that package.json generation needs.
 #[derive(Debug, Clone)]
 pub struct BuiltWrapper {
-    pub has_slim: bool,
     pub expose_bindings: bool,
     /// Path to the raw web-target declarations, relative to out_dir. These
     /// include manual-initialization exports like initSync and are therefore
@@ -48,12 +47,6 @@ pub fn read_config(package_json_path: &Path) -> Result<Option<WrapperConfig>> {
         .get("entry")
         .and_then(Value::as_str)
         .context("package.json wasm-bodge.wrapper.entry must be a string")?;
-
-    let slim_entry = wrapper_obj
-        .get("slimEntry")
-        .or_else(|| wrapper_obj.get("slim_entry"))
-        .and_then(Value::as_str)
-        .map(PathBuf::from);
 
     let tsconfig = wrapper_obj
         .get("tsconfig")
@@ -97,7 +90,6 @@ pub fn read_config(package_json_path: &Path) -> Result<Option<WrapperConfig>> {
 
     Ok(Some(WrapperConfig {
         entry: PathBuf::from(entry),
-        slim_entry,
         tsconfig,
         expose_bindings,
         source_map,
@@ -126,16 +118,6 @@ pub fn build(
     let entry = resolve_package_path(&package_dir, &config.entry)?;
     ensure_file_exists(&entry, "wasm-bodge.wrapper.entry")?;
 
-    let slim_entry = config
-        .slim_entry
-        .as_ref()
-        .map(|path| resolve_package_path(&package_dir, path))
-        .transpose()?;
-    if let Some(path) = slim_entry.as_deref() {
-        ensure_file_exists(path, "wasm-bodge.wrapper.slimEntry")?;
-    }
-    let effective_slim_entry = slim_entry.as_deref().unwrap_or(&entry);
-
     let tsconfig = resolve_tsconfig(&package_dir, &entry, config.tsconfig.as_deref())?;
 
     for variant in available_variants {
@@ -149,7 +131,7 @@ pub fn build(
         )?;
         build_slim_wrapper_variant(
             out_dir,
-            effective_slim_entry,
+            &entry,
             *variant,
             config.source_map,
             tsconfig.as_deref(),
@@ -164,14 +146,12 @@ pub fn build(
         &package_dir,
         out_dir,
         &entry,
-        effective_slim_entry,
         &raw_slim_types,
         tsconfig.as_deref(),
     )?;
     write_dev_helper(&package_dir, out_dir, &raw_slim_types)?;
 
     Ok(BuiltWrapper {
-        has_slim: true,
         expose_bindings: config.expose_bindings,
         raw_slim_types,
     })
@@ -600,7 +580,6 @@ fn emit_declarations(
     package_dir: &Path,
     out_dir: &Path,
     entry: &Path,
-    slim_entry: &Path,
     raw_slim_types_rel: &Path,
     user_tsconfig: Option<&Path>,
 ) -> Result<()> {
@@ -611,11 +590,9 @@ fn emit_declarations(
     let _ = std::fs::remove_dir_all(&types_tmp);
     std::fs::create_dir_all(&types_tmp)?;
 
-    let mut entries = vec![entry.to_path_buf()];
-    if slim_entry != entry {
-        entries.push(slim_entry.to_path_buf());
-    }
-    let root_dir = common_parent(&entries).context("Failed to find wrapper source root")?;
+    let root_dir = entry
+        .parent()
+        .context("Failed to find wrapper source root")?;
 
     let raw_slim_types = out_dir.join(raw_slim_types_rel);
     let config_path = out_dir.join("wrapper/.tsconfig.json");
@@ -625,13 +602,12 @@ fn emit_declarations(
         user_tsconfig,
         config_path.parent().unwrap_or(out_dir),
         &types_tmp,
-        &root_dir,
+        root_dir,
         &raw_slim_types,
     )?;
-    let files: Vec<_> = entries.iter().map(|path| path_to_slash(path)).collect();
     let tsconfig = json!({
         "compilerOptions": compiler_options,
-        "files": files
+        "files": [path_to_slash(entry)]
     });
     std::fs::write(&config_path, serde_json::to_string_pretty(&tsconfig)?)?;
 
@@ -655,14 +631,14 @@ fn emit_declarations(
 
     copy_declaration(
         &types_tmp,
-        &root_dir,
+        root_dir,
         entry,
         &out_dir.join(targets::paths::wrapper_types()),
     )?;
     copy_declaration(
         &types_tmp,
-        &root_dir,
-        slim_entry,
+        root_dir,
+        entry,
         &out_dir.join(targets::paths::wrapper_slim_types()),
     )?;
 
@@ -892,27 +868,6 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<()> {
     }
 
     Ok(())
-}
-
-fn common_parent(paths: &[PathBuf]) -> Option<PathBuf> {
-    let first_parent = paths.first()?.parent()?.to_path_buf();
-    let mut components: Vec<_> = first_parent.components().collect();
-
-    for path in &paths[1..] {
-        let parent_components: Vec<_> = path.parent()?.components().collect();
-        let common_len = components
-            .iter()
-            .zip(parent_components.iter())
-            .take_while(|(a, b)| a == b)
-            .count();
-        components.truncate(common_len);
-    }
-
-    let mut result = PathBuf::new();
-    for component in components {
-        result.push(component.as_os_str());
-    }
-    Some(result)
 }
 
 fn relative_path_string(from_dir: &Path, to: &Path) -> Result<String> {

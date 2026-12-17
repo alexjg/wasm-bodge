@@ -155,7 +155,6 @@ fn build_exports_map(
 ) -> Value {
     let p = |path: &Path| format!("./{}/{}", dist, path.display());
     let has_wrapper = wrapper.is_some();
-    let has_wrapper_slim = wrapper.is_some_and(|w| w.has_slim);
     let raw_slim_types = wrapper.map(|w| w.raw_slim_types.as_path());
 
     let mut exports = serde_json::Map::new();
@@ -173,12 +172,7 @@ fn build_exports_map(
     );
     exports.insert(
         "./slim".to_string(),
-        build_slim_export(
-            dist,
-            WasmVariant::Optimized,
-            has_wrapper_slim,
-            raw_slim_types,
-        ),
+        build_slim_export(dist, WasmVariant::Optimized, has_wrapper, raw_slim_types),
     );
     exports.insert(
         "./wasm".to_string(),
@@ -231,7 +225,7 @@ fn build_exports_map(
         );
         exports.insert(
             "./debug/slim".to_string(),
-            build_slim_export(dist, WasmVariant::Debug, has_wrapper_slim, raw_slim_types),
+            build_slim_export(dist, WasmVariant::Debug, has_wrapper, raw_slim_types),
         );
         exports.insert(
             "./debug/wasm".to_string(),
@@ -460,7 +454,6 @@ mod tests {
     #[test]
     fn wrapper_exports_include_base64_and_bindings_base64() {
         let wrapper = BuiltWrapper {
-            has_slim: true,
             expose_bindings: true,
             raw_slim_types: std::path::PathBuf::from("wasm_bindgen/web/my_pkg.d.ts"),
         };
