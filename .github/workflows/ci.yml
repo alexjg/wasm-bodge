@@ -70,7 +70,7 @@ jobs:
         run: |
           # Current Wrangler releases require Node 22, while the runtime
           # compatibility matrix deliberately exercises Node 20.
-          npm install -g esbuild wrangler@4.80.0
+          npm install -g esbuild typescript wrangler@4.80.0
           cd tests/puppeteer_runner && npm install
 
       - name: Run tests
