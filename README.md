@@ -560,13 +560,20 @@ Despite our best efforts, some environments won't work with automatic detection.
 `/slim` export provides manual initialization:
 
 ```javascript
-import { initSync, myFunction } from "my-wasm-lib/slim";
-import wasmBytes from "my-wasm-lib/wasm";
-const bytes = /* fetch or read wasmBytes as appropriate */;
-initSync(bytes);
+import init, { initSync, isInitialized, myFunction } from "my-wasm-lib/slim";
+import wasmUrl from "my-wasm-lib/wasm";
+
+if (!isInitialized()) {
+  await init({ module_or_path: wasmUrl });
+  // Or synchronously with bytes: initSync({ module: bytes });
+}
 // Now use the exports
 myFunction();
 ```
+
+Calling an exported function before initialization throws an `Error` naming the package
+and initialization entrypoints instead of an engine-specific `TypeError`. Use
+`isInitialized()` to query whether the shared Wasm instance has already been initialized.
 
 **This is important for library authors.** If you're writing a library that depends on a
 wasm-bodge package, import from `/slim`. This avoids bundling a wasm initialization

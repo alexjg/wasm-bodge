@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::config::WrapperConfig;
 
+use super::post_process;
 use super::targets::{self, WasmBindgenTarget, WasmVariant};
 use super::wrapper;
 
@@ -78,6 +79,7 @@ fn copy_types(out_dir: &Path, wasm_name: &str, out_dir_rel: &Path) -> Result<()>
 
     if dts_src.exists() {
         std::fs::copy(&dts_src, &dts_dest)?;
+        post_process::append_is_initialized_dts(&dts_dest)?;
         println!(
             "  Copied type declarations to {}/{}",
             out_dir_rel.display(),
