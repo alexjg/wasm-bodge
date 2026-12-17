@@ -1965,6 +1965,112 @@ fn test_debug_profile_release_migration() {
 }
 
 #[test]
+fn test_slim_uninitialized_error_and_is_initialized() {
+    for (label, package_dir) in [
+        ("unwind", get_test_package().unwrap()),
+        ("abort", get_abort_test_package().unwrap()),
+    ] {
+        let consumer = std::env::temp_dir().join(format!("wasm-bodge-test-uninit-guard-{label}"));
+        let _ = std::fs::remove_dir_all(&consumer);
+        std::fs::create_dir_all(&consumer).unwrap();
+        std::fs::write(
+            consumer.join("package.json"),
+            r#"{"type":"module","private":true}"#,
+        )
+        .unwrap();
+        install_package(&consumer, &package_dir).unwrap();
+
+        // ESM: uninitialized calls throw a clear error, isInitialized() flips true after init()
+        std::fs::write(
+            consumer.join("test-esm.mjs"),
+            r#"import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import init, { add, greet, CallbackDriver, isInitialized } from 'test-wasm-lib/slim';
+
+if (isInitialized() !== false) {
+  throw new Error('expected isInitialized() to be false before init');
+}
+
+for (const [name, fn] of [
+  ['add', () => add(1, 2)],
+  ['greet', () => greet('world')],
+  ['CallbackDriver', () => new CallbackDriver({ receive() {} })],
+]) {
+  let caught = null;
+  try {
+    fn();
+  } catch (e) {
+    caught = e;
+  }
+  if (!caught) {
+    throw new Error(`expected ${name} to throw before initialization`);
+  }
+  if (caught instanceof TypeError) {
+    throw new Error(`expected descriptive Error for ${name}, got raw TypeError: ${caught.message}`);
+  }
+  if (!caught.message.includes('test-wasm-lib') || !caught.message.includes('initSync')) {
+    throw new Error(`unexpected uninitialized error for ${name}: ${caught.message}`);
+  }
+}
+
+if (isInitialized() !== false) {
+  throw new Error('expected isInitialized() to remain false after failed calls');
+}
+
+const require = createRequire(import.meta.url);
+const wasmBytes = readFileSync(require.resolve('test-wasm-lib/wasm'));
+await init({ module_or_path: wasmBytes });
+
+if (isInitialized() !== true) {
+  throw new Error('expected isInitialized() to be true after init');
+}
+if (add(2, 3) !== 5 || greet('World') !== 'Hello, World!') {
+  throw new Error('exports failed after initialization');
+}
+"#,
+        )
+        .unwrap();
+        run_npm_command(&consumer, &["exec", "--", "node", "test-esm.mjs"]).unwrap();
+
+        // CJS: same behavior via require('test-wasm-lib/slim')
+        std::fs::write(
+            consumer.join("test-cjs.cjs"),
+            r#"const fs = require('node:fs');
+const slim = require('test-wasm-lib/slim');
+
+if (slim.isInitialized() !== false) {
+  throw new Error('CJS expected isInitialized() to be false before init');
+}
+
+let caught = null;
+try {
+  slim.add(1, 2);
+} catch (e) {
+  caught = e;
+}
+if (!caught || caught instanceof TypeError || !caught.message.includes('test-wasm-lib')) {
+  throw new Error(`CJS unexpected uninitialized error: ${caught}`);
+}
+
+const wasmBytes = fs.readFileSync(require.resolve('test-wasm-lib/wasm'));
+slim.initSync({ module: wasmBytes });
+
+if (slim.isInitialized() !== true) {
+  throw new Error('CJS expected isInitialized() to be true after initSync');
+}
+if (slim.add(2, 3) !== 5) {
+  throw new Error('CJS add failed after initSync');
+}
+"#,
+        )
+        .unwrap();
+        run_npm_command(&consumer, &["exec", "--", "node", "test-cjs.cjs"]).unwrap();
+
+        let _ = std::fs::remove_dir_all(&consumer);
+    }
+}
+
+#[test]
 fn test_base64_entrypoint_sync_and_no_top_level_await() {
     let package_dir = get_test_package().unwrap();
 
@@ -1990,10 +2096,13 @@ fn test_base64_entrypoint_sync_and_no_top_level_await() {
 
     std::fs::write(
         consumer.join("test-esm.mjs"),
-        r#"import { add, greet } from 'test-wasm-lib/base64';
-import { add as slimAdd } from 'test-wasm-lib/slim';
-import { add as debugAdd } from 'test-wasm-lib/debug/base64';
+        r#"import { add, greet, isInitialized } from 'test-wasm-lib/base64';
+import { add as slimAdd, isInitialized as slimIsInitialized } from 'test-wasm-lib/slim';
+import { add as debugAdd, isInitialized as debugIsInitialized } from 'test-wasm-lib/debug/base64';
 
+if (isInitialized() !== true || slimIsInitialized() !== true || debugIsInitialized() !== true) {
+  throw new Error('expected base64 entrypoints to initialize synchronously');
+}
 if (add(2, 3) !== 5 || slimAdd(2, 3) !== 5 || debugAdd(2, 3) !== 5) {
   throw new Error('base64 add failed');
 }
@@ -2010,6 +2119,9 @@ if (greet('World') !== 'Hello, World!') {
         r#"const base64 = require('test-wasm-lib/base64');
 const debugBase64 = require('test-wasm-lib/debug/base64');
 
+if (base64.isInitialized() !== true || debugBase64.isInitialized() !== true) {
+  throw new Error('CJS base64 expected isInitialized() === true');
+}
 if (base64.add(2, 3) !== 5 || debugBase64.add(2, 3) !== 5) {
   throw new Error('CJS base64 add failed');
 }

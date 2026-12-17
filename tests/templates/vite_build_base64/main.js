@@ -2,12 +2,16 @@ import {
   add,
   drop_count,
   greet,
+  isInitialized,
   panic_async,
   panic_sync,
 } from 'test-wasm-lib/base64';
 import { expectPanics } from './panic-assertions.mjs';
 
 try {
+  if (!isInitialized()) {
+    throw new Error('expected isInitialized() === true on main thread');
+  }
   const r1 = add(2, 3);
   const r2 = greet('World');
   await expectPanics({ add, drop_count, panic_async, panic_sync });

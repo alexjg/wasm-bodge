@@ -51,14 +51,21 @@ pub fn run(config: BuildConfig) -> Result<()> {
     let crate_name = get_crate_name(crate_path)?;
     println!("Crate name: {}", crate_name);
 
-    // Get package name from package.json (or derive from crate name)
-    let package_name = get_package_name(&config.package_json, &crate_name)?;
+    // Get full npm package name (for error messages) and unscoped name (for
+    // generated file paths like {package_name}.wasm).
+    let npm_package_name = get_npm_package_name(&config.package_json, &crate_name)?;
+    let package_name = unscoped_package_name(&npm_package_name);
 
     let wrapper_config = wrapper::read_config(&config.package_json)?;
 
     // Phase 2: Post-process
     println!("Phase 2: Post-processing...");
-    post_process::run(&wasm_bindgen_dir, &config.out_dir, &crate_name)?;
+    post_process::run(
+        &wasm_bindgen_dir,
+        &config.out_dir,
+        &crate_name,
+        &npm_package_name,
+    )?;
 
     // Phase 3: Generate entrypoints
     println!("Phase 3: Generating entrypoints...");
@@ -114,21 +121,23 @@ fn get_crate_name(crate_path: &Path) -> Result<String> {
         .context("Could not find package name in Cargo.toml")
 }
 
-fn get_package_name(package_json_path: &Path, crate_name: &str) -> Result<String> {
+fn get_npm_package_name(package_json_path: &Path, crate_name: &str) -> Result<String> {
     let content =
         std::fs::read_to_string(package_json_path).context("Failed to read package.json")?;
     let parsed: serde_json::Value =
         serde_json::from_str(&content).context("Failed to parse package.json")?;
 
-    let name = parsed["name"]
+    Ok(parsed["name"]
         .as_str()
         .map(String::from)
-        .unwrap_or_else(|| crate_name.replace('_', "-"));
+        .unwrap_or_else(|| crate_name.replace('_', "-")))
+}
 
+fn unscoped_package_name(npm_package_name: &str) -> String {
     // Strip npm scope (e.g. "@scope/name" -> "name") since the package name
     // is used to construct file paths like {name}.wasm, not as the npm name.
-    Ok(match name.split_once('/') {
+    match npm_package_name.split_once('/') {
         Some((_, unscoped)) => unscoped.to_string(),
-        None => name,
-    })
+        None => npm_package_name.to_string(),
+    }
 }
