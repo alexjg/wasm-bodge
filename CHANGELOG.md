@@ -1,3 +1,36 @@
+## 0.6.0 - 17th December 2026
+
+### Breaking Changes
+
+* Removed the `wasm-bodge.wrapper.slimEntry` (`slim_entry`) configuration option
+  in TypeScript wrapper mode. The configured `entry` is always compiled for both
+  the root and `./slim` exports, with `./slim` automatically forwarding
+  `default`, `initSync`, and `isInitialized`.
+
+### Added
+
+* `./base64` and `./debug/base64` subpath exports (plus `./bindings/base64` and
+  `./bindings/debug/base64` in wrapper mode) pointing to the synchronous
+  base64-embedded entrypoints with no top-level `await`, for `SharedWorker` and
+  `ServiceWorker` environments.
+* `isInitialized(): boolean` export and an uninitialized `wasm` guard that
+  throws a descriptive `Error` naming the package and initialization entrypoints
+  instead of engine-specific `TypeError`s when exports are called before
+  `init()` / `initSync()`.
+* TypeScript declarations (`dist/wasm-base64.d.ts`) and `"types"` entries for
+  `./wasm-base64` and `./debug/wasm-base64`.
+
+### Fixed
+
+* Raw `./slim`, `./debug/slim`, `./bindings/slim`, and
+  `#wasm-bodge/bindings/slim` exports now point `"types"` to `dist/slim.d.ts`
+  (copied from `--target web`) so `default` (async `init`), `initSync`, and
+  `isInitialized` are typed.
+* In TypeScript wrapper mode, `dist/wrapper/slim.d.ts` now rewrites
+  `#wasm-bodge/bindings` to `#wasm-bodge/bindings/slim`, and wrapper `./slim`
+  entrypoints automatically forward missing `default`, `initSync`, and
+  `isInitialized` exports in ESM, CJS, and `.d.ts` output.
+
 ## 0.5.0 - 12th August 2026
 
 ### Breaking Changes
